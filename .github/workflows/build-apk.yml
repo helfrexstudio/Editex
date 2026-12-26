@@ -22,24 +22,59 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install required Android SDK packages
+      - name: Configure Android SDK and install API 37
+        shell: bash
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platform-tools" "build-tools;36.0.0" "platforms;android-36"
-          # Also install Android 37 platform if available on the Google SDK channel
-          sdkmanager "platforms;android-37.0" || sdkmanager "platforms;android-37" || true
-          sdkmanager --list_installed
+          set +o pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
-      - name: Ensure Gradle wrapper is executable
-        run: chmod +x ./gradlew
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "cmdline-tools missing, downloading latest..."
+            mkdir -p "$SDK_ROOT/cmdline-tools"
+            curl -sSL -o /tmp/cmdline-tools.zip \
+              "https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip"
+            unzip -q -o /tmp/cmdline-tools.zip -d /tmp/cmdline-tools-unpack
+            rm -rf "$SDK_ROOT/cmdline-tools/latest"
+            mv /tmp/cmdline-tools-unpack/cmdline-tools "$SDK_ROOT/cmdline-tools/latest"
+            rm -rf /tmp/cmdline-tools.zip /tmp/cmdline-tools-unpack
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
 
-      - name: Ensure debug keystore exists for signingConfig
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
+
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "platform-tools" \
+            "build-tools;37.0.0" \
+            "platforms;android-37.0" || \
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=1 \
+            "platform-tools" \
+            "build-tools;37.0.0" \
+            "platforms;android-37.0" || \
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "platform-tools" \
+            "build-tools;36.0.0" \
+            "platforms;android-36"
+
+          echo "Installed platforms:"
+          ls -1 "$SDK_ROOT/platforms" || true
+          echo "Installed build-tools:"
+          ls -1 "$SDK_ROOT/build-tools" || true
+
+      - name: Prepare debug.keystore
+        shell: bash
         run: |
-          if [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v \
+          if [ -f debug.keystore ]; then
+            echo "debug.keystore already present"
+          elif [ -f debug.keystore.base64 ]; then
+            echo "Decoding debug.keystore from debug.keystore.base64"
+            base64 -di debug.keystore.base64 > debug.keystore
+          else
+            echo "Generating temporary debug.keystore"
+            keytool -genkeypair -noprompt \
               -keystore debug.keystore \
               -storepass android \
               -alias androiddebugkey \
@@ -50,11 +85,31 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Setup Gradle cache
+      - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
+        shell: bash
+        run: |
+          if [ -f ./gradlew ] && [ -f ./gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x ./gradlew
+            ./gradlew :app:assembleDebug \
+              -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" \
+              --no-daemon \
+              --stacktrace
+          else
+            echo "Gradle wrapper files missing, using setup-gradle 9.3.1 directly"
+            gradle :app:assembleDebug \
+              -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" \
+              --no-daemon \
+              --stacktrace
+          fi
+
+      - name: Verify APK output
+        shell: bash
+        run: ls -lh app/build/outputs/apk/debug/*.apk
 
       - name: Upload Editex APK artifact
         uses: actions/upload-artifact@v4
