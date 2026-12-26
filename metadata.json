@@ -1,0 +1,6 @@
+{
+  "name": "Editex",
+  "description": "Free professional video editor by Helfrex Studio with multi-track timeline, animations, transitions, color grading, captions, audio/SFX import, and TR/EN/RU support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
